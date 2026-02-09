@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "chip-8-bin",
+    "chip-8-lib",
+]
+

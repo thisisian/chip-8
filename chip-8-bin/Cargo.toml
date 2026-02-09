@@ -1,0 +1,7 @@
+[package]
+name = "chip-8-bin"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+"chip-8-lib" = { path = "../chip-8-lib" }
