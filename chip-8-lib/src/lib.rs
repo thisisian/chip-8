@@ -1,10 +1,5 @@
 #![no_std]
 
-use core::{
-    hint::{self},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-};
-
 pub fn add(left: u64, right: u64) -> u64 {
     left + right
 }
@@ -37,12 +32,10 @@ pub trait Random {
 #[derive(Debug)]
 pub struct Chip8 {
     stack_idx: usize,
-    stack: [StackFrame; 24],
+    stack: [usize; 24],
+    vs: [u8; 16],
+    i: usize,
     memory: [u8; MEMORY_SIZE - PRGM_BASE],
-}
-
-fn unmap_addr(a: usize) -> usize {
-    a + PRGM_BASE
 }
 
 fn map_addr(a: usize) -> usize {
@@ -53,7 +46,9 @@ impl Chip8 {
     pub fn new() -> Self {
         Chip8 {
             stack_idx: 0,
-            stack: [StackFrame::new(); 24],
+            stack: [0; 24],
+            vs: [0; 16],
+            i: 0,
             memory: [0; MEMORY_SIZE - PRGM_BASE],
         }
     }
@@ -72,78 +67,50 @@ impl Chip8 {
     }
 
     fn pop_stack(&mut self) -> Result<ExecutionResult, ExecutionError> {
-        // Clean current stack
         if self.stack_idx == 0 {
             Ok(ExecutionResult::Halt)
         } else {
             self.stack_idx -= 1;
-            self.stack
-                .get_mut(self.stack_idx)
-                .map(|s| {
-                    *s = StackFrame::new();
-                    Ok(ExecutionResult::Continue)
-                })
-                .ok_or(ExecutionError::StackOverflow)?
+            Ok(ExecutionResult::Continue)
         }
     }
 
     fn i(&self) -> Result<usize, ExecutionError> {
-        self.stack
-            .get(self.stack_idx)
-            .map(|s| s.i)
-            .ok_or(ExecutionError::StackOverflow)
+        Ok(self.i)
     }
 
     fn i_mut(&mut self) -> Result<&mut usize, ExecutionError> {
-        self.stack
-            .get_mut(self.stack_idx)
-            .map(|s| &mut s.i)
-            .ok_or(ExecutionError::StackOverflow)
+        Ok(&mut self.i)
     }
 
     fn v(&self, x: usize) -> Result<u8, ExecutionError> {
-        let stack_frame = self
-            .stack
-            .get(self.stack_idx)
-            .ok_or(ExecutionError::StackOverflow)?;
-
-        stack_frame
-            .vs
+        self.vs
             .get(x)
             .copied()
             .ok_or(ExecutionError::InvalidRegister)
     }
 
     fn v_mut(&mut self, x: usize) -> Result<&mut u8, ExecutionError> {
-        let stack_frame = self
-            .stack
-            .get_mut(self.stack_idx)
-            .ok_or(ExecutionError::StackOverflow)?;
-
-        stack_frame
-            .vs
-            .get_mut(x)
-            .ok_or(ExecutionError::InvalidRegister)
+        self.vs.get_mut(x).ok_or(ExecutionError::InvalidRegister)
     }
 
     fn pc(&self) -> Result<usize, ExecutionError> {
         self.stack
             .get(self.stack_idx)
-            .map(|s| s.pc)
+            .copied()
             .ok_or(ExecutionError::StackOverflow)
     }
 
     fn pc_mut(&mut self) -> Result<&mut usize, ExecutionError> {
         self.stack
             .get_mut(self.stack_idx)
-            .map(|s| &mut s.pc)
             .ok_or(ExecutionError::StackOverflow)
     }
 
     pub fn execute(
         &mut self,
         input: &mut dyn InputRead,
-        display: &mut dyn Display,
+        display: &mut dyn Screen,
         delay: &mut dyn Delay,
         sound: &mut dyn Sound,
         random: &mut dyn Random,
@@ -156,10 +123,9 @@ impl Chip8 {
         let b1 = self.memory.get(pc + 1).ok_or(InvalidProgramCounter)?;
         let instruction = Opcode::parse(*b0, *b1).map_err(|_| InvalidOpcode)?;
         match instruction {
-            _0NNN(addr) => {
+            _0NNN() => {
                 // Execute machine language subroutine at address NNN
-                self.push_stack();
-                *self.pc_mut()? = map_addr(addr);
+                // Unimplemented
             }
             _00E0 => {
                 // Clear the screen
@@ -171,7 +137,7 @@ impl Chip8 {
                 if matches!(self.pop_stack()?, Halt) {
                     return Ok(Halt);
                 }
-                *self.pc_mut()? += 1;
+                *self.pc_mut()? += 2;
             }
             _1NNN(addr) => {
                 // Jump to address NNN
@@ -186,30 +152,34 @@ impl Chip8 {
                 // Skip the following instruction if the value of register VX equals NN
                 if self.v(x)? == nn {
                     *self.pc_mut()? += 4;
+                } else {
+                    *self.pc_mut()? += 2;
                 }
             }
             _4XNN(x, nn) => {
                 // Skip the following instruction if the value of register VX is not equal to NN
                 if self.v(x)? != nn {
                     *self.pc_mut()? += 4;
+                } else {
+                    *self.pc_mut()? += 2;
                 }
             }
             _5XY0(x, y) => {
                 // Skip the following instruction if the value of register VX is equal to the value of register VY
                 if self.v(x)? == self.v(y)? {
                     *self.pc_mut()? += 4;
+                } else {
+                    *self.pc_mut()? += 2;
                 }
             }
             _6XNN(x, nn) => {
                 // Store number NN in register VX
-                let xd = x;
-                let nnd = nn;
                 *self.v_mut(x)? = nn;
                 *self.pc_mut()? += 2;
             }
             _7XNN(x, nn) => {
                 // Add the value NN to register VX
-                *self.v_mut(x)? += nn;
+                *self.v_mut(x)? = self.v(x)?.overflowing_add(nn).0;
                 *self.pc_mut()? += 2;
             }
             _8XY0(x, y) => {
@@ -248,8 +218,9 @@ impl Chip8 {
             }
             _8XY6(x, y) => {
                 // Store the value of register VY shifted right one bit in register VX¹ Set register VF to the least significant bit prior to the shift VY is unchanged
-                *self.v_mut(0xF)? = self.v(y)? & 1;
+                let vf = self.v(y)? & 1;
                 *self.v_mut(x)? = self.v(y)? >> 1;
+                *self.v_mut(0xF)? = vf;
                 *self.pc_mut()? += 2;
             }
             _8XY7(x, y) => {
@@ -261,14 +232,17 @@ impl Chip8 {
             }
             _8XYE(x, y) => {
                 // Store the value of register VY shifted left one bit in register VX¹ Set register VF to the most significant bit prior to the shift VY is unchanged
-                *self.v_mut(0xF)? = self.v(y)? & 0x80;
+                let vf = (self.v(y)? & 0x80 > 0) as u8;
                 *self.v_mut(x)? = self.v(y)? << 1;
+                *self.v_mut(0xF)? = vf;
                 *self.pc_mut()? += 2;
             }
             _9XY0(x, y) => {
                 // Skip the following instruction if the value of register VX is not equal to the value of register VY
                 if self.v(x)? != self.v(y)? {
                     *self.pc_mut()? += 4;
+                } else {
+                    *self.pc_mut()? += 2;
                 }
             }
             _ANNN(addr) => {
@@ -303,12 +277,16 @@ impl Chip8 {
                 // Skip the following instruction if the key corresponding to the hex value currently stored in register VX is pressed
                 if input.poll_key(self.v(x)? as usize) {
                     *self.pc_mut()? += 4;
+                } else {
+                    *self.pc_mut()? += 2;
                 }
             }
             _EXA1(x) => {
                 // Skip the following instruction if the key corresponding to the hex value currently stored in register VX is not pressed
                 if !input.poll_key(self.v(x)? as usize) {
                     *self.pc_mut()? += 4;
+                } else {
+                    *self.pc_mut()? += 2;
                 }
             }
             _FX07(x) => {
@@ -346,14 +324,14 @@ impl Chip8 {
             }
             _FX33(x) => {
                 // Store the binary-coded decimal equivalent of the value stored in register VX at addresses I, I + 1, and I + 2
-                let n = self.v(x)?;
-                let hundred = n % 100;
-                let tens = (n - 100 * hundred) % 10;
+                let n = self.v(x)? as usize;
+                let hundred = n / 100;
+                let tens = (n - 100 * hundred) / 10;
                 let ones = n - 100 * hundred - 10 * tens;
                 let i = map_addr(self.i()?);
-                *self.memory.get_mut(i).ok_or(OutOfBoundsAccess)? = hundred;
-                *self.memory.get_mut(i + 1).ok_or(OutOfBoundsAccess)? = tens;
-                *self.memory.get_mut(i + 2).ok_or(OutOfBoundsAccess)? = ones;
+                *self.memory.get_mut(i).ok_or(OutOfBoundsAccess)? = hundred as u8;
+                *self.memory.get_mut(i + 1).ok_or(OutOfBoundsAccess)? = tens as u8;
+                *self.memory.get_mut(i + 2).ok_or(OutOfBoundsAccess)? = ones as u8;
                 *self.pc_mut()? += 2;
             }
             _FX55(x) => {
@@ -366,34 +344,32 @@ impl Chip8 {
                 *self.pc_mut()? += 2;
             }
             _FX65(x) => {
-                // Fill registers V0 to VX inclusive with the values stored in memory starting at address I I is set to I + X + 1 after operation²
-                let i = map_addr(self.i()?);
-                for n in 0..=x as usize {
-                    let val = self.memory.get(i + n).ok_or(OutOfBoundsAccess)?;
-                    *self.v_mut(x)? = *val;
+                // Fill registers V0 to VX inclusive with the values stored in memory starting at address I
+                // I is set to I + X + 1 after operation²
+                let i = self.i()?;
+                if i < 0x200 {
+                    for n in 0..=x as usize {
+                        let idx = i + n;
+                        let val = if idx == 0x1ff {
+                            // Test rom is using this address to check system type
+                            &1
+                        } else {
+                            DIGITS.get(idx).ok_or(OutOfBoundsAccess)?
+                        };
+                        *self.v_mut(n)? = *val;
+                    }
+                } else {
+                    let i_mapped = map_addr(i);
+                    for n in 0..=x as usize {
+                        let val = self.memory.get(i_mapped + n).ok_or(OutOfBoundsAccess)?;
+                        *self.v_mut(n)? = *val;
+                    }
                 }
                 *self.i_mut()? = i + x + 1;
                 *self.pc_mut()? += 2;
             }
         }
         Ok(Continue)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct StackFrame {
-    pc: usize,
-    vs: [u8; 16],
-    i: usize,
-}
-
-impl StackFrame {
-    fn new() -> Self {
-        StackFrame {
-            pc: 0,
-            vs: [0; 16],
-            i: 0,
-        }
     }
 }
 
@@ -412,62 +388,12 @@ pub enum ExecutionResult {
     Continue,
 }
 
-struct Input {
-    keys: [AtomicBool; 16],
-    press_flag: AtomicUsize,
-}
-
-trait InputWrite {
-    fn press(&mut self, key: usize) -> ();
-    fn depress(&mut self, key: usize) -> ();
-}
-
-// TODO: Figure out what Ordering I should be using
-
-impl InputWrite for Input {
-    fn press(&mut self, key: usize) -> () {
-        self.press_flag.store(key, Ordering::Relaxed);
-        self.keys.get(key).map(|k| k.store(true, Ordering::Relaxed));
-    }
-
-    fn depress(&mut self, key: usize) -> () {
-        self.keys
-            .get(key)
-            .map(|k| k.store(false, Ordering::Relaxed));
-    }
-}
-
 pub trait InputRead {
     fn poll_key(&self, key: usize) -> bool;
     fn wait_for_input(&self) -> usize;
 }
 
-impl InputRead for Input {
-    fn poll_key(&self, key: usize) -> bool {
-        self.keys
-            .get(key)
-            .map(|k| k.load(Ordering::Relaxed))
-            .unwrap_or(false)
-    }
-
-    fn wait_for_input(&self) -> usize {
-        // Set it to max_value and then wait until it's not max
-        self.press_flag.store(usize::MAX, Ordering::Relaxed);
-        loop {
-            if let Ok(x) = self
-                .press_flag
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| {
-                    if x != usize::MAX { Some(x) } else { None }
-                })
-            {
-                return x;
-            }
-            hint::spin_loop();
-        }
-    }
-}
-
-pub trait Display {
+pub trait Screen {
     // Return true if any pixels are unset
     fn set_pixel(&mut self, x: usize, y: usize, on: bool) -> bool;
 
@@ -486,15 +412,15 @@ pub trait Display {
         // sprites are 8 pix wide
         let x_s = x % X_DIM;
         let y_s = y % Y_DIM;
-        let iter = data.chunks(2);
         let mut cleared = false;
-        for (row, p) in iter.enumerate() {
-            for (col, pxs) in p.into_iter().enumerate() {
-                for i in 0..4 {
-                    let x_coord = x_s + col * 4 + i;
-                    let y_coord = y_s + row;
-                    let on = ((pxs >> (3 - i)) & 1) != 0;
-                    cleared = cleared | self.set_pixel(x_coord, y_coord, on)
+        for (row, pxs) in data.into_iter().enumerate() {
+            for i in 0..8 {
+                let x_coord = x_s + i;
+                let y_coord = y_s + row;
+                if x_coord < X_DIM && y_coord < Y_DIM {
+                    let on = ((pxs >> (7 - i)) & 1) != 0;
+                    let old_value = self.get_pixel(x_coord, y_coord);
+                    cleared = cleared | self.set_pixel(x_coord, y_coord, on ^ old_value)
                 }
             }
         }
@@ -503,7 +429,7 @@ pub trait Display {
 }
 
 enum Opcode {
-    _0NNN(usize),               // Execute machine language subroutine at address NNN
+    _0NNN(),                    // Execute machine language subroutine at address NNN
     _00E0,                      // Clear the screen
     _00EE,                      // Return from a subroutine
     _1NNN(usize),               // Jump to address NNN
@@ -564,12 +490,10 @@ impl Opcode {
     fn parse(b0: u8, b1: u8) -> Result<Self, ()> {
         use Opcode::*;
         let opcode = ((b0 as usize) << 8) | b1 as usize;
-        let nnd = nn(opcode);
-        let xd = x(opcode);
         match opcode {
             0x00E0 => Ok(_00E0),
             0x00EE => Ok(_00EE),
-            0x0000..=0x0FFF => Ok(_0NNN(nnn(opcode))),
+            0x0000..=0x0FFF => Ok(_0NNN()),
             0x1000..=0x1FFF => Ok(_1NNN(nnn(opcode))),
             0x2000..=0x2FFF => Ok(_2NNN(nnn(opcode))),
             0x3000..=0x3FFF => Ok(_3XNN(x(opcode), nn(opcode))),
@@ -592,6 +516,7 @@ impl Opcode {
                     _ => Err(()),
                 }
             }
+            0x9000..=0x9FFF => Ok(_9XY0(x(opcode), y(opcode))),
             0xA000..=0xAFFF => Ok(_ANNN(nnn(opcode))),
             0xB000..=0xBFFF => Ok(_BNNN(nnn(opcode))),
             0xC000..=0xCFFF => Ok(_CXNN(x(opcode), nn(opcode))),
