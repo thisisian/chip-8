@@ -2,9 +2,8 @@ use std::env;
 use std::fmt::Display;
 use std::fs;
 
-use chip_8_lib::Delay;
 use chip_8_lib::ExecutionResult;
-use chip_8_lib::InputRead;
+use chip_8_lib::Input;
 use chip_8_lib::Random;
 use chip_8_lib::Sound;
 use chip_8_lib::X_DIM;
@@ -36,13 +35,15 @@ impl NullInput {
     }
 }
 
-impl InputRead for NullInput {
-    fn poll_key(&self, _key: usize) -> bool {
+impl Input for NullInput {
+    fn poll_key(&self, _key: u8) -> bool {
         false
     }
 
-    fn wait_for_input(&self) -> usize {
-        0
+    fn await_input(&mut self) -> () {}
+
+    fn check_input(&self) -> Option<u8> {
+        None
     }
 }
 
@@ -99,22 +100,6 @@ impl Screen for TestScreen {
     }
 }
 
-struct TestDelay;
-
-impl TestDelay {
-    fn new() -> Self {
-        TestDelay
-    }
-}
-
-impl Delay for TestDelay {
-    fn put(&mut self, _x: u8) -> () {}
-
-    fn get(&self) -> u8 {
-        0
-    }
-}
-
 struct TestSound;
 
 impl TestSound {
@@ -124,7 +109,8 @@ impl TestSound {
 }
 
 impl Sound for TestSound {
-    fn play(&mut self, _t: usize) -> () {}
+    fn start(&mut self) -> () {}
+    fn stop(&mut self) -> () {}
 }
 
 struct TestRandom;
@@ -150,17 +136,22 @@ fn run_test_rom(bytes: &[u8], expected: &[u8]) {
     c8.load_program(&bytes).unwrap();
     let mut input = NullInput::new();
     let mut display = TestScreen::new();
-    let mut delay = TestDelay::new();
     let mut sound = TestSound::new();
     let mut random = TestRandom::new();
+    for _ in 0..60000 {
+        let dt = 1000;
+        match c8.tick(dt, &mut input, &mut display, &mut sound, &mut random) {
+            Ok(()) => {}
+            Err(e) => {
+                println!("{}", display);
+                println!("{:?}", e);
+                println!("{:x?}", c8);
+                assert!(false);
+            }
+        }
+    }
     for _ in 0..100000 {
-        match c8.execute(
-            &mut input,
-            &mut display,
-            &mut delay,
-            &mut sound,
-            &mut random,
-        ) {
+        match c8.execute(&mut input, &mut display, &mut sound, &mut random) {
             Ok(ExecutionResult::Halt) => break,
             Err(e) => {
                 println!("{}", display);

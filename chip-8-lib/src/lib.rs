@@ -8,6 +8,8 @@ const PRGM_BASE: usize = 0x200;
 const MEMORY_SIZE: usize = 4096;
 pub const X_DIM: usize = 64;
 pub const Y_DIM: usize = 32;
+pub const DELAY_INTERVAL_US: usize = 16667;
+pub const CLOCK_INTERVAL_US: usize = 2000;
 
 const DIGITS: [u8; 80] = [
     0xF0, 0x90, 0x90, 0x90, 0xF0, 0x20, 0x60, 0x20, 0x20, 0x70, 0xF0, 0x10, 0xF0, 0x80, 0xF0, 0xF0,
@@ -17,13 +19,9 @@ const DIGITS: [u8; 80] = [
     0xF0, 0xE0, 0x90, 0x90, 0x90, 0xE0, 0xF0, 0x80, 0xF0, 0x80, 0xF0, 0xF0, 0x80, 0xF0, 0x80, 0x80,
 ];
 
-pub trait Delay {
-    fn put(&mut self, x: u8) -> ();
-    fn get(&self) -> u8;
-}
-
 pub trait Sound {
-    fn play(&mut self, t: usize) -> ();
+    fn start(&mut self) -> ();
+    fn stop(&mut self) -> ();
 }
 
 pub trait Random {
@@ -36,6 +34,12 @@ pub struct Chip8 {
     vs: [u8; 16],
     i: usize,
     memory: [u8; MEMORY_SIZE - PRGM_BASE],
+    delay_timer: u8,
+    sound_timer: u8,
+    accumulator: usize,
+    delay_accumulator: usize,
+    drawing: bool,
+    awaiting_input: bool,
 }
 
 fn map_addr(a: usize) -> usize {
@@ -50,6 +54,12 @@ impl Chip8 {
             vs: [0; 16],
             i: 0,
             memory: [0; MEMORY_SIZE - PRGM_BASE],
+            delay_timer: 0,
+            sound_timer: 0,
+            accumulator: 0,
+            delay_accumulator: 0,
+            drawing: false,
+            awaiting_input: false,
         }
     }
 
@@ -107,11 +117,40 @@ impl Chip8 {
             .ok_or(ExecutionError::StackOverflow)
     }
 
+    pub fn tick(
+        &mut self,
+        dt: usize, // in microseconds?
+        input: &mut dyn Input,
+        display: &mut dyn Screen,
+        sound: &mut dyn Sound,
+        random: &mut dyn Random,
+    ) -> Result<(), ExecutionError> {
+        self.delay_accumulator += dt;
+        self.accumulator += dt;
+
+        while self.delay_accumulator > DELAY_INTERVAL_US {
+            self.delay_accumulator -= DELAY_INTERVAL_US;
+            self.delay_timer = self.delay_timer.saturating_sub(1);
+            self.sound_timer = self.delay_timer.saturating_sub(1);
+            if self.sound_timer <= 1 {
+                sound.stop();
+            }
+            self.drawing = false;
+        }
+
+        while self.accumulator > CLOCK_INTERVAL_US {
+            self.accumulator -= CLOCK_INTERVAL_US;
+            if !self.drawing {
+                self.execute(input, display, sound, random)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn execute(
         &mut self,
-        input: &mut dyn InputRead,
+        input: &mut dyn Input,
         display: &mut dyn Screen,
-        delay: &mut dyn Delay,
         sound: &mut dyn Sound,
         random: &mut dyn Random,
     ) -> Result<ExecutionResult, ExecutionError> {
@@ -271,11 +310,12 @@ impl Chip8 {
                 };
                 let unset = display.draw_sprite(self.v(x)? as usize, self.v(y)? as usize, data);
                 *self.v_mut(0xF)? = unset as u8;
+                self.drawing = true;
                 *self.pc_mut()? += 2;
             }
             _EX9E(x) => {
                 // Skip the following instruction if the key corresponding to the hex value currently stored in register VX is pressed
-                if input.poll_key(self.v(x)? as usize) {
+                if input.poll_key(self.v(x)?) {
                     *self.pc_mut()? += 4;
                 } else {
                     *self.pc_mut()? += 2;
@@ -283,7 +323,7 @@ impl Chip8 {
             }
             _EXA1(x) => {
                 // Skip the following instruction if the key corresponding to the hex value currently stored in register VX is not pressed
-                if !input.poll_key(self.v(x)? as usize) {
+                if !input.poll_key(self.v(x)?) {
                     *self.pc_mut()? += 4;
                 } else {
                     *self.pc_mut()? += 2;
@@ -291,24 +331,32 @@ impl Chip8 {
             }
             _FX07(x) => {
                 // Store the current value of the delay timer in register VX
-                *self.v_mut(x)? = delay.get();
+                *self.v_mut(x)? = self.delay_timer;
                 *self.pc_mut()? += 2;
             }
             _FX0A(x) => {
                 // Wait for a keypress and store the result in register VX
-                *self.v_mut(x)? = input.wait_for_input() as u8;
-                *self.pc_mut()? += 2;
+                if !self.awaiting_input {
+                    self.awaiting_input = true;
+                    input.await_input();
+                } else {
+                    if let Some(key) = input.check_input() {
+                        *self.v_mut(x)? = key as u8;
+                        self.awaiting_input = false;
+                        *self.pc_mut()? += 2;
+                    }
+                }
             }
             _FX15(x) => {
                 // Set the delay timer to the value of register VX
-                delay.put(self.v(x)?);
+                self.delay_timer = self.v(x)?;
                 *self.pc_mut()? += 2;
             }
             _FX18(x) => {
                 // Set the sound timer to the value of register VX
                 let t = self.v(x)?;
                 if t > 1 {
-                    sound.play(t as usize);
+                    sound.start();
                 }
                 *self.pc_mut()? += 2;
             }
@@ -352,7 +400,7 @@ impl Chip8 {
                         let idx = i + n;
                         let val = if idx == 0x1ff {
                             // Test rom is using this address to check system type
-                            &1
+                            &0
                         } else {
                             DIGITS.get(idx).ok_or(OutOfBoundsAccess)?
                         };
@@ -388,9 +436,16 @@ pub enum ExecutionResult {
     Continue,
 }
 
-pub trait InputRead {
-    fn poll_key(&self, key: usize) -> bool;
-    fn wait_for_input(&self) -> usize;
+pub trait Input {
+    /// Return true if `key` is currently pressed
+    fn poll_key(&self, key: u8) -> bool;
+
+    /// Begin to wait for user to press a key
+    fn await_input(&mut self) -> ();
+
+    /// Return the first key pressed after `awaiting_input` call,
+    /// or `None` if key is not yet pressed
+    fn check_input(&self) -> Option<u8>;
 }
 
 pub trait Screen {
@@ -546,16 +601,5 @@ impl Opcode {
             }
             _ => Err(()),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
     }
 }
