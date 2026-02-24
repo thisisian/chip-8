@@ -1,16 +1,14 @@
-use std::{
-    env, fs,
-    sync::Arc,
-    time::Instant,
-};
+use std::{env, fs, sync::Arc, time::Instant};
 
 use chip_8_lib::{Chip8, Input, Random, Screen, Sound, X_DIM};
 use pixels::{Pixels, SurfaceTexture, wgpu::Color};
+use rand_pcg::{Pcg64, rand_core::Rng, rand_core::SeedableRng};
+
 use winit::{
     application::ApplicationHandler,
     event_loop::{ControlFlow, EventLoop},
     keyboard::PhysicalKey,
-    window::{Window},
+    window::Window,
 };
 use winit::{event::ElementState, keyboard::KeyCode};
 
@@ -31,7 +29,7 @@ impl App {
             screen: None,
             chip8: chip8,
             last_ran: None,
-            random: AppRandom {},
+            random: AppRandom::new(),
             sound: AppSound {},
             input: AppInput::default(),
         }
@@ -66,7 +64,7 @@ impl Screen for AppScreen {
     fn get_pixel(&self, x: usize, y: usize) -> bool {
         let idx = 4 * (x + y * X_DIM);
         let r = self.pixels.frame()[idx];
-        r == 0
+        r != 0
     }
 }
 
@@ -122,11 +120,21 @@ impl Sound for AppSound {
         // TODO
     }
 }
-struct AppRandom {}
+struct AppRandom {
+    rng: Pcg64,
+}
+
+impl AppRandom {
+    fn new() -> Self {
+        AppRandom {
+            rng: Pcg64::seed_from_u64(1234),
+        }
+    }
+}
 
 impl Random for AppRandom {
     fn get(&mut self) -> u8 {
-        0 // TODO
+        self.rng.next_u64() as u8
     }
 }
 
@@ -168,7 +176,7 @@ impl ApplicationHandler for App {
                 if let Some(key) = key_mapping(event.physical_key) {
                     let pressed = event.state == ElementState::Pressed;
                     self.input.keys[key as usize] = pressed;
-                    if pressed {
+                    if !pressed {
                         self.input.awaited_input = Some(key)
                     }
                 } else {

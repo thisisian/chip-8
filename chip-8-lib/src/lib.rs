@@ -8,8 +8,8 @@ const PRGM_BASE: usize = 0x200;
 const MEMORY_SIZE: usize = 4096;
 pub const X_DIM: usize = 64;
 pub const Y_DIM: usize = 32;
-pub const DELAY_INTERVAL_US: usize = 16667;
-pub const CLOCK_INTERVAL_US: usize = 2000;
+pub const DELAY_INTERVAL_US: usize = 16667; // 60Hz
+pub const CLOCK_INTERVAL_US: usize = 1666; // 600Hz
 
 const DIGITS: [u8; 80] = [
     0xF0, 0x90, 0x90, 0x90, 0xF0, 0x20, 0x60, 0x20, 0x20, 0x70, 0xF0, 0x10, 0xF0, 0x80, 0xF0, 0xF0,
@@ -229,16 +229,19 @@ impl Chip8 {
             _8XY1(x, y) => {
                 // Set VX to VX OR VY
                 *self.v_mut(x)? = self.v(x)? | self.v(y)?;
+                *self.v_mut(0xF)? = 0; // to pass quirk tests?
                 *self.pc_mut()? += 2;
             }
             _8XY2(x, y) => {
                 // Set VX to VX AND VY
                 *self.v_mut(x)? = self.v(x)? & self.v(y)?;
+                *self.v_mut(0xF)? = 0; // to pass quirk tests?
                 *self.pc_mut()? += 2;
             }
             _8XY3(x, y) => {
                 // Set VX to VX XOR VY
                 *self.v_mut(x)? = self.v(x)? ^ self.v(y)?;
+                *self.v_mut(0xF)? = 0; // to pass quirk tests?
                 *self.pc_mut()? += 2;
             }
             _8XY4(x, y) => {
@@ -388,12 +391,12 @@ impl Chip8 {
                 for n in 0..=x as usize {
                     *self.memory.get_mut(i + n).ok_or(OutOfBoundsAccess)? = self.v(n)?
                 }
-                *self.i_mut()? = i + x + 1;
+                //*self.i_mut()? = i + x + 1; // quirk
                 *self.pc_mut()? += 2;
             }
             _FX65(x) => {
                 // Fill registers V0 to VX inclusive with the values stored in memory starting at address I
-                // I is set to I + X + 1 after operation²
+                // I is set to I + X + 1 after operation
                 let i = self.i()?;
                 if i < 0x200 {
                     for n in 0..=x as usize {
@@ -413,7 +416,7 @@ impl Chip8 {
                         *self.v_mut(n)? = *val;
                     }
                 }
-                *self.i_mut()? = i + x + 1;
+                //*self.i_mut()? = i + x + 1;
                 *self.pc_mut()? += 2;
             }
         }

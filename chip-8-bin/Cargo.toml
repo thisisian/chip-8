@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 "chip-8-lib" = { path = "../chip-8-lib" }
-winit = { version = "0.30" }
-pixels = { version = "0.15" }
-anyhow = { version = "1.0" }
+winit = "0.30"
+pixels = "0.15"
+anyhow = "1.0"
+rand_pcg = "0.10.0"
