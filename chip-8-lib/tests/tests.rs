@@ -132,7 +132,7 @@ fn run_downloaded_rom(url: &str, expected: &[u8]) {
 }
 
 fn run_test_rom(bytes: &[u8], expected: &[u8]) {
-    let mut c8 = Chip8::new();
+    let mut c8 = Chip8::default();
     c8.load_program(&bytes).unwrap();
     let mut input = NullInput::new();
     let mut display = TestScreen::new();

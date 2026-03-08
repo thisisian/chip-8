@@ -1,6 +1,10 @@
 use std::{env, fs, sync::Arc, time::Instant};
 
 use chip_8_lib::{Chip8, Input, Random, Screen, Sound, X_DIM};
+use cpal::{
+    Stream,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+};
 use pixels::{Pixels, SurfaceTexture, wgpu::Color};
 use rand_pcg::{Pcg64, rand_core::Rng, rand_core::SeedableRng};
 
@@ -27,10 +31,10 @@ impl App {
     fn new(chip8: Chip8) -> Self {
         App {
             screen: None,
-            chip8: chip8,
+            chip8,
             last_ran: None,
             random: AppRandom::new(),
-            sound: AppSound {},
+            sound: AppSound::new(),
             input: AppInput::default(),
         }
     }
@@ -79,7 +83,7 @@ impl Input for AppInput {
         self.keys.get(key as usize).copied().unwrap_or(false)
     }
 
-    fn await_input(&mut self) -> () {
+    fn await_input(&mut self) {
         self.awaited_input = None
     }
 
@@ -110,14 +114,45 @@ fn key_mapping(key: PhysicalKey) -> Option<u8> {
     }
 }
 
-struct AppSound {}
+struct AppSound {
+    stream: Stream,
+}
+impl AppSound {
+    fn new() -> Self {
+        let host = cpal::default_host();
+        let device = host.default_output_device().expect("no output device");
+        let config = device.default_output_config().unwrap();
+
+        let sample_rate = config.sample_rate() as f32;
+        let mut sample_clock = 0f32;
+
+        let stream = device
+            .build_output_stream(
+                &config.into(),
+                move |data: &mut [f32], _| {
+                    for sample in data.iter_mut() {
+                        sample_clock = (sample_clock + 1.0) % sample_rate;
+                        *sample = (sample_clock * 110.0 * 2.0 * std::f32::consts::PI / sample_rate)
+                            .sin()
+                            .signum()
+                            * 0.3;
+                    }
+                },
+                |err| eprintln!("Error: {}", err),
+                None,
+            )
+            .unwrap();
+        AppSound { stream }
+    }
+}
+
 impl Sound for AppSound {
-    fn start(&mut self) -> () {
-        // TODO
+    fn start(&mut self) {
+        self.stream.play().unwrap()
     }
 
-    fn stop(&mut self) -> () {
-        // TODO
+    fn stop(&mut self) {
+        self.stream.pause().unwrap()
     }
 }
 struct AppRandom {
@@ -151,10 +186,7 @@ impl ApplicationHandler for App {
         let mut pixels: Pixels<'static> = Pixels::new(64, 32, surface_texture).unwrap();
         pixels.clear_color(Color::BLACK);
 
-        let screen = AppScreen {
-            window: window,
-            pixels: pixels,
-        };
+        let screen = AppScreen { window, pixels };
         self.screen = Some(screen);
     }
 
@@ -180,19 +212,17 @@ impl ApplicationHandler for App {
                         self.input.awaited_input = Some(key)
                     }
                 } else {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
-                        _ => {}
+                    if let PhysicalKey::Code(KeyCode::Escape) = event.physical_key {
+                        event_loop.exit()
                     }
                 }
                 println!("event: {:?}", event);
             }
             winit::event::WindowEvent::RedrawRequested => {
-                if let Some(screen) = &mut self.screen {
-                    if let Err(err) = screen.pixels.render() {
+                if let Some(screen) = &mut self.screen
+                    && let Err(err) = screen.pixels.render() {
                         eprintln!("pixels.render() failed: {err}");
                         event_loop.exit();
-                    }
                 }
             }
             _ => {}
@@ -263,7 +293,7 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<String> = env::args().collect();
 
-    let mut chip8 = Chip8::new();
+    let mut chip8 = Chip8::default();
     if let Some(path) = args.get(1) {
         let bytes = fs::read(path)?;
         chip8.load_program(&bytes).unwrap(); // TODO: ERROR HANDLE!

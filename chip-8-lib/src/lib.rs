@@ -46,8 +46,8 @@ fn map_addr(a: usize) -> usize {
     a - PRGM_BASE
 }
 
-impl Chip8 {
-    pub fn new() -> Self {
+impl Default for Chip8 {
+    fn default() -> Self {
         Chip8 {
             stack_idx: 0,
             stack: [0; 24],
@@ -62,7 +62,9 @@ impl Chip8 {
             awaiting_input: false,
         }
     }
+}
 
+impl Chip8 {
     pub fn load_program(&mut self, program: &[u8]) -> Result<(), &'static str> {
         if program.len() > self.memory.len() {
             Err("Program does not fit in memory")
@@ -72,7 +74,7 @@ impl Chip8 {
         }
     }
 
-    fn push_stack(&mut self) -> () {
+    fn push_stack(&mut self) {
         self.stack_idx += 1;
     }
 
@@ -344,7 +346,7 @@ impl Chip8 {
                     input.await_input();
                 } else {
                     if let Some(key) = input.check_input() {
-                        *self.v_mut(x)? = key as u8;
+                        *self.v_mut(x)? = key;
                         self.awaiting_input = false;
                         *self.pc_mut()? += 2;
                     }
@@ -388,7 +390,7 @@ impl Chip8 {
             _FX55(x) => {
                 // Store the values of registers V0 to VX inclusive in memory starting at address I. I is set to I + X + 1 after operation
                 let i = map_addr(self.i()?);
-                for n in 0..=x as usize {
+                for n in 0..=x {
                     *self.memory.get_mut(i + n).ok_or(OutOfBoundsAccess)? = self.v(n)?
                 }
                 //*self.i_mut()? = i + x + 1; // quirk
@@ -399,7 +401,7 @@ impl Chip8 {
                 // I is set to I + X + 1 after operation
                 let i = self.i()?;
                 if i < 0x200 {
-                    for n in 0..=x as usize {
+                    for n in 0..=x {
                         let idx = i + n;
                         let val = if idx == 0x1ff {
                             // Test rom is using this address to check system type
@@ -411,7 +413,7 @@ impl Chip8 {
                     }
                 } else {
                     let i_mapped = map_addr(i);
-                    for n in 0..=x as usize {
+                    for n in 0..=x {
                         let val = self.memory.get(i_mapped + n).ok_or(OutOfBoundsAccess)?;
                         *self.v_mut(n)? = *val;
                     }
@@ -457,7 +459,7 @@ pub trait Screen {
 
     fn get_pixel(&self, x: usize, y: usize) -> bool;
 
-    fn clear(&mut self) -> () {
+    fn clear(&mut self) {
         for x in 0..X_DIM {
             for y in 0..Y_DIM {
                 self.set_pixel(x, y, false);
@@ -471,14 +473,14 @@ pub trait Screen {
         let x_s = x % X_DIM;
         let y_s = y % Y_DIM;
         let mut cleared = false;
-        for (row, pxs) in data.into_iter().enumerate() {
+        for (row, pxs) in data.iter().enumerate() {
             for i in 0..8 {
                 let x_coord = x_s + i;
                 let y_coord = y_s + row;
                 if x_coord < X_DIM && y_coord < Y_DIM {
                     let on = ((pxs >> (7 - i)) & 1) != 0;
                     let old_value = self.get_pixel(x_coord, y_coord);
-                    cleared = cleared | self.set_pixel(x_coord, y_coord, on ^ old_value)
+                    cleared |= self.set_pixel(x_coord, y_coord, on ^ old_value)
                 }
             }
         }
